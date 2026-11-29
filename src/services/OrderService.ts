@@ -7,7 +7,7 @@ import { ProductFactory } from '../domain/ProductFactory';
 import { IProductRepository } from '../repositories/IProductRepository';
 import { IOrderRepository } from '../repositories/IOrderRepository';
 import { PaymentMethodRegistry } from '../payments/PaymentMethodRegistry';
-import { NotificationService } from './NotificationService';
+import { IOrderQueue } from '../queues/IOrderQueue';
 
 @injectable()
 export class OrderService {
@@ -21,8 +21,8 @@ export class OrderService {
     @inject(TYPES.PaymentMethodRegistry)
     private payments: PaymentMethodRegistry,
 
-    @inject(TYPES.NotificationService)
-    private notification: NotificationService,
+    @inject(TYPES.OrderQueue)
+    private queue: IOrderQueue,
   ) {}
 
   async findById(id: number) {
@@ -86,14 +86,13 @@ export class OrderService {
       total
     );
 
-    const emailPreview = await this.notification.orderConfirmed(order);
-
-    logger.info(`Email enviado: ${emailPreview}`);
+    await this.queue.publish(order);
+    logger.info('Pedido publicado na fila de e-mail', { orderId: order.id });
 
     return {
       orderId: order.id,
       total,
-      emailPreview
+      emailQueued: true
     };
   }
 }

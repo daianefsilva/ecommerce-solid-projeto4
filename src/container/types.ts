@@ -1,4 +1,6 @@
 export const TYPES = {
+  OrderQueue: Symbol.for('OrderQueue'),
+  RedisUrl: Symbol.for('RedisUrl'),
   PrismaClient: Symbol.for('PrismaClient'),
   ProductRepository: Symbol.for('ProductRepository'),
   OrderRepository: Symbol.for('OrderRepository'),

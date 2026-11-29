@@ -1,62 +1,61 @@
-# E-commerce - Projeto 3
+# E-commerce - Projeto 4: eventos e fila de e-mail
 
-Continuação do Projeto 2: https://github.com/daianefsilva/ecommerce-solid-projeto2
+Continuação do Projeto 3:
+https://github.com/daianefsilva/ecommerce-solid-projeto3
 
-Enunciado: https://github.com/maikonb/p3-ecommerce-docker
+Enunciado: https://github.com/maikonb/p4-ecommerce-eventos
 
-API Express e TypeScript com InversifyJS, PostgreSQL e Docker Compose.
-A consulta de pedido segue Controller -> Service -> IOrderRepository.
+A API confirma o pedido e publica seu JSON numa lista do Redis.
+Um worker independente consome a lista e envia o e-mail.
+PostgreSQL conserva os pedidos do modo dev.
 
 ## Como rodar
 
-Instale e abra o Docker Desktop com suporte a containers Linux e Docker Compose.
-Na pasta do projeto, copie a configuração:
+Com Docker Desktop aberto, na pasta do projeto:
 
 PowerShell:
 
 ```powershell
 Copy-Item .env.example .env
-docker compose up --build
+docker compose up --build -d
+docker compose logs -f api worker
 ```
 
 Linux/macOS:
 
 ```bash
 cp .env.example .env
-docker compose up --build
+docker compose up --build -d
+docker compose logs -f api worker
 ```
 
-A API atende em http://localhost:3000. O serviço banco tem healthcheck,
-e a API só inicia após o PostgreSQL estar pronto. O comando npm start
-cria as tabelas com prisma db push, cadastra os produtos de forma idempotente
-e inicia o servidor. Não é necessário instalar Node.js no computador anfitrião.
+Aguarde a mensagem de servidor iniciado. Se a porta 3000 já estiver em uso
+pelo Projeto 3, pare esse outro projeto ou configure API_PORT no terminal
+antes de subir os containers. A porta padrão da API é 3000.
+PostgreSQL e Redis não publicam portas no computador anfitrião.
+Não é necessário instalar dependências do Node no computador anfitrião.
 
 ## Configuração
-
-O .env.example contém:
 
 ```dotenv
 APP_ENV=dev
 DATABASE_URL=postgresql://ecommerce:ecommerce@banco:5432/ecommerce
+REDIS_URL=redis://redis:6379
 ```
 
-O endereço banco é o nome do serviço dentro da rede do Compose.
-O PostgreSQL não publica sua porta no computador anfitrião.
-As credenciais são destinadas somente ao ambiente didático local.
+As credenciais do banco são para o exercício local.
 
-- dev: produtos e pedidos no PostgreSQL, e-mail Ethereal (precisa de internet).
-- test: produtos no PostgreSQL, pedidos em memória e e-mail no console.
-  Pedidos em memória desaparecem ao reiniciar a API.
+- dev: pedidos no PostgreSQL e e-mail Ethereal no worker.
+- test: pedidos em memória na API e e-mail no console do worker.
+- Em ambos os modos: produtos no PostgreSQL e eventos na lista orders:email.
 
-Para trocar de modo, altere APP_ENV no .env e execute:
+Para mudar de modo, altere APP_ENV no .env e recrie API e workers:
 
 ```powershell
-docker compose up -d --force-recreate api
+docker compose up -d --force-recreate api worker
 ```
 
-## Testar no PowerShell
-
-Crie um pedido físico de R$ 110:
+## Criar e consultar pedido no PowerShell
 
 ```powershell
 $pedido = @{
@@ -70,38 +69,73 @@ $resposta | Format-List
 Invoke-RestMethod -Uri ("http://localhost:3000/orders/" + $resposta.orderId)
 ```
 
-Para e-book, use productId = 2: uma unidade resulta em R$ 50, sem frete.
-GET /orders/:id também pode ser aberto no navegador.
-Um ID inexistente retorna 404. ID inválido retorna 400.
+Produto 1: uma unidade custa R$ 110 com frete.
+Produto 2: uma unidade custa R$ 50 sem frete.
+
+O POST devolve orderId, total e emailQueued: true, sem aguardar SMTP.
+O link do Ethereal aparece apenas em docker compose logs worker.
+A consulta GET /orders/:id segue disponível; pedido inexistente retorna 404.
+
+## Testar com worker parado
 
 ```powershell
-curl.exe -i http://localhost:3000/orders/999999
+docker compose stop worker
 ```
 
-Teste os dois produtos e a consulta nos modos dev e test.
+Envie novos pedidos. Eles devem responder normalmente. Confira a fila:
+
+```powershell
+docker compose exec redis redis-cli LLEN orders:email
+docker compose logs api
+```
+
+Ligue novamente:
+
+```powershell
+docker compose start worker
+docker compose logs -f worker
+```
+
+A fila é consumida e os e-mails aparecem nos logs do worker.
+
+## Testar dois workers
+
+```powershell
+docker compose up -d --scale worker=2
+```
+
+Envie vários pedidos e consulte os logs. Cada mensagem de sucesso com
+orderId aparece em apenas um dos workers. Cada BRPOP retira um elemento
+da lista de forma atômica. Para voltar a um worker:
+
+```powershell
+docker compose up -d --scale worker=1
+```
 
 ## Persistência
-
-No modo dev, anote o orderId de um pedido e execute:
 
 ```powershell
 docker compose down
 docker compose up -d
 ```
 
-Consulte novamente o mesmo pedido. Ele continua no volume dados_postgres.
-O seed não apaga os pedidos e conserva os produtos 1 e 2.
-Não use docker compose down -v ao verificar persistência: -v remove o volume.
-Essa persistência de pedidos não se aplica ao modo test, que usa memória.
+Os volumes preservam pedidos de dev e mensagens ainda na lista Redis.
+Não use down -v, pois isso remove os volumes. Pedidos de test são voláteis.
+O BRPOP não oferece confirmação nem retry: uma falha após remover o item
+pode perder o e-mail. Isso é explicado no ADR, sem prometer entrega
+exatamente uma vez em falhas.
 
-## Estrutura
+## Organização
 
-- compose.yaml: PostgreSQL, healthcheck, volume e API.
-- Dockerfile / .dockerignore: imagem da API.
-- prisma/schema.prisma: provider PostgreSQL e DATABASE_URL.
-- src/container: composição das dependências e escolha do modo.
-- src/controllers: entrada HTTP, sem acesso a repositórios.
-- src/services: regra de pedido inexistente.
-- src/repositories: findById nas versões Prisma e memória.
+- src/queues/IOrderQueue.ts: contrato publish(order).
+- src/queues/RedisOrderQueue.ts: publicação com LPUSH.
+- src/worker.ts: consumo BRPOP e chamada do NotificationService pelo container.
+- src/container: identificação e montagem das dependências.
+- services/ e controllers/ não importam Redis.
+- docs/adr-001-fila-de-email.md: Contexto, Decisão e Consequências.
 
-As migrações antigas de SQLite foram removidas. O projeto usa prisma db push.
+## Verificar TypeScript
+
+```powershell
+docker compose exec api npx tsc --noEmit
+```

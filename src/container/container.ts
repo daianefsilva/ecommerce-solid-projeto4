@@ -22,8 +22,16 @@ import { PaymentMethodRegistry } from '../payments/PaymentMethodRegistry';
 import { NotificationService } from '../services/NotificationService';
 import { OrderService } from '../services/OrderService';
 import { OrderController } from '../controllers/OrderController';
+import { IOrderQueue } from '../queues/IOrderQueue';
+import { RedisOrderQueue } from '../queues/RedisOrderQueue';
 
 export const container = new Container();
+
+container.bind<string>(TYPES.RedisUrl).toConstantValue(
+  process.env.REDIS_URL ?? 'redis://redis:6379'
+);
+container.bind<IOrderQueue>(TYPES.OrderQueue)
+  .to(RedisOrderQueue).inSingletonScope();
 
 const appEnv = process.env.APP_ENV ?? 'dev';
 
